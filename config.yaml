@@ -1,0 +1,62 @@
+# meshterm configuration
+#
+# Copy this file to ~/.config/meshterm/config.yaml (or /etc/meshterm/config.yaml for
+# everyone on the machine) and edit it. meshterm uses the first one it finds:
+#
+#   1. meshterm -c FILE
+#   2. $MESHTERM_CONFIG
+#   3. ~/.config/meshterm/config.yaml   ($XDG_CONFIG_HOME is honoured)
+#   4. /etc/meshterm/config.yaml
+#   5. config.yaml next to the meshterm script
+#
+# Format: plain "key: value" lines (a flat YAML subset). Quote values that contain a #.
+# A key left out, or left empty, takes the default shown.
+
+# ---------------------------------------------------------------- MeshCentral connection
+
+# Path to meshctrl. Either the meshctrl.js inside a MeshCentral install (run with `node`)
+# or a standalone meshctrl executable on your PATH (e.g. from `npm install -g meshctrl`).
+meshctrl: /opt/meshcentral/node_modules/meshcentral/meshctrl.js
+
+# Node.js binary used to run meshctrl.js.
+node: node
+
+# MeshCentral server address. On the server itself, the address MeshCentral listens on
+# locally is fastest, e.g. ws://127.0.0.1:8080 when it sits behind a TLS-offloading proxy.
+url: wss://localhost:443
+
+# MeshCentral account to log in as.
+login_user: admin
+
+# Login token key file (recommended). Create it on the MeshCentral server with:
+#   node node_modules/meshcentral --logintokenkey > /root/.meshctrl-loginkey
+#   chmod 600 /root/.meshctrl-loginkey
+# Anyone who can read this file can log in as any user, so keep it root-only and set
+# use_sudo below.
+login_key_file:
+
+# Alternative to a key file: a file whose first line is the account's password.
+# Leave empty when using login_key_file.
+login_pass_file:
+
+# Login domain, for multi-domain MeshCentral servers. Empty for the default domain.
+login_domain:
+
+# Run meshctrl through sudo. Needed when the key or password file is readable only by root.
+use_sudo: false
+
+# ---------------------------------------------------------------- behaviour
+
+# Show only online devices when meshterm starts (Ctrl-O toggles, -a starts with all).
+online_only: true
+
+# Device group to start in. Empty = all groups. Ctrl-G changes it; -g overrides it.
+default_group:
+
+# fzf --preview-window setting for the details pane, e.g. "right,45%,wrap",
+# "bottom,30%" or "hidden" (toggle-preview is not bound; use hidden to turn it off).
+preview: right,45%,wrap
+
+# Where the device list cache and filter state live. Defaults to a private folder
+# under $XDG_RUNTIME_DIR (or /tmp).
+cache_dir:
