@@ -12,6 +12,18 @@
 # Format: plain "key: value" lines (a flat YAML subset). Quote values that contain a #.
 # A key left out, or left empty, takes the default shown.
 
+# ---------------------------------------------------------------- where meshctrl runs
+
+# Run meshctrl on the MeshCentral server over ssh instead of on this machine. Set it to
+# an ssh destination (user@host, or a Host alias from ~/.ssh/config) that logs in with a
+# key. The list and search run here; only meshctrl runs there, so meshterm itself does
+# not need installing on the server. Leave empty when meshterm runs on the server.
+# In remote mode the meshctrl and login_key_file paths below are paths on the server.
+ssh_host:
+
+# Extra ssh options, split on spaces, e.g. "-p 2222 -i ~/.ssh/mesh_ed25519".
+ssh_options:
+
 # ---------------------------------------------------------------- MeshCentral connection
 
 # Path to meshctrl. Either the meshctrl.js inside a MeshCentral install (run with `node`)
@@ -36,6 +48,7 @@ login_user: admin
 login_key_file:
 
 # Alternative to a key file: a file whose first line is the account's password.
+# This file is always read on the machine running meshterm, also in remote mode.
 # Leave empty when using login_key_file.
 login_pass_file:
 
@@ -43,6 +56,7 @@ login_pass_file:
 login_domain:
 
 # Run meshctrl through sudo. Needed when the key or password file is readable only by root.
+# In remote mode this needs passwordless sudo on the server (there is no terminal to ask).
 use_sudo: false
 
 # ---------------------------------------------------------------- behaviour

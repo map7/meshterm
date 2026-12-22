@@ -40,6 +40,24 @@ On Debian or Ubuntu: =sudo apt install fzf jq bsdextrautils=.
 meshterm is usually run on the MeshCentral server itself, where =meshctrl.js= and a login
 key are at hand, but any machine that can reach the server with =meshctrl= works.
 
+* Running it from your own machine
+
+meshterm can stay on your workstation and run =meshctrl= on the MeshCentral server over
+ssh. You need key-based ssh to the server; meshterm itself does not have to be installed
+there. Set =ssh_host= and give the server-side paths:
+
+#+begin_src yaml
+ssh_host: mesh-server            # user@host or a Host alias from ~/.ssh/config
+meshctrl: /opt/meshcentral/node_modules/meshcentral/meshctrl.js
+url: ws://127.0.0.1:8080          # as seen from the server
+login_user: admin
+login_key_file: /root/.meshctrl-loginkey
+use_sudo: true                   # needs passwordless sudo on the server
+#+end_src
+
+The device list comes back over a plain ssh connection; opening a device's terminal uses
+=ssh -t=, so you land in the device's shell directly from your own terminal.
+
 * Installation
 
 #+begin_src sh
@@ -64,6 +82,8 @@ its default. meshterm reads the first of these it finds:
 
 | Key               | Default                                                  | Meaning                                         |
 |-------------------+----------------------------------------------------------+-------------------------------------------------|
+| =ssh_host=        | /(none)/                                                 | run meshctrl on this ssh host (remote mode)     |
+| =ssh_options=     | /(none)/                                                 | extra ssh options, e.g. =-p 2222=               |
 | =meshctrl=        | =/opt/meshcentral/node_modules/meshcentral/meshctrl.js=  | meshctrl.js, or a meshctrl executable           |
 | =node=            | =node=                                                   | Node.js used to run meshctrl.js                 |
 | =url=             | =wss://localhost:443=                                    | MeshCentral server address                      |
@@ -155,6 +175,9 @@ cache is missing), so the list opens instantly even with hundreds of devices.
   A wrong =url= is the usual cause; on the server, use the port MeshCentral itself listens on.
 - *The terminal closes at once*: the device is offline, or its agent can't start a shell.
 - *=setRawMode is not a function=*: meshctrl has no terminal. Over ssh, use =ssh -t=.
+- *Remote mode hangs or asks for a password*: ssh must log in with a key
+  (=ssh -o BatchMode=yes host true= should succeed), and with =use_sudo= the server needs
+  passwordless sudo.
 - *No key hints at the bottom, or an fzf option error*: upgrade fzf to 0.35 or newer.
 
 * License
