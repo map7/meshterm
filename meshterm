@@ -17,7 +17,8 @@
 #   Esc           quit
 # Leaving a device's terminal (exit) brings you back to the list.
 #
-# Settings come from config.yaml - see README.org.
+# Settings come from config.yaml - see README.org. With ssh_host set, meshctrl runs on the
+# MeshCentral server over ssh and only the list runs locally.
 set -euo pipefail
 
 SELF=$(readlink -f "$0")
@@ -60,11 +61,16 @@ load_config() {
   [ -n "$CONFIG" ] || die "no config.yaml found - copy config.yaml to ~/.config/meshterm/ and edit it"
   [ -f "$CONFIG" ] || die "config file not found: $CONFIG"
 
+  SSH_HOST=$(cfg ssh_host "")
+  SSH_OPTS=$(cfg ssh_options "")
+  # Paths for meshctrl and the key file are on the MeshCentral host in remote mode, so a
+  # leading ~ is left for that host's shell to expand.
+  rpath() { if [ -n "$SSH_HOST" ]; then echo "$1"; else expand "$1"; fi; }
   NODE=$(cfg node node)
-  MESHCTRL_PATH=$(expand "$(cfg meshctrl /opt/meshcentral/node_modules/meshcentral/meshctrl.js)")
+  MESHCTRL_PATH=$(rpath "$(cfg meshctrl /opt/meshcentral/node_modules/meshcentral/meshctrl.js)")
   URL=$(cfg url wss://localhost:443)
   LOGIN_USER=$(cfg login_user "")
-  LOGIN_KEY_FILE=$(expand "$(cfg login_key_file "")")
+  LOGIN_KEY_FILE=$(rpath "$(cfg login_key_file "")")
   LOGIN_PASS_FILE=$(expand "$(cfg login_pass_file "")")
   LOGIN_DOMAIN=$(cfg login_domain "")
   USE_SUDO=$(cfg use_sudo false)
@@ -90,10 +96,36 @@ load_config() {
   DEVICES=$CACHE_DIR/devices.json GROUP=$CACHE_DIR/group ONLINE=$CACHE_DIR/online
 }
 
+quote_remote() {  # shell-quote each argument for the remote shell, keeping a leading ~/ expandable
+  local a q out=""
+  for a in "$@"; do
+    q=$(printf '%q' "$a")
+    # shellcheck disable=SC2088  # a literal ~/ that the remote shell expands
+    [[ $a == "~/"* ]] && q="~/${q#\\~/}"
+    out+="$q "
+  done
+  echo "${out% }"
+}
+
 meshctrl() {  # meshctrl <command> [args]: run meshctrl from its own folder (it loads files relative to it)
   local dir=.
   [[ $MESHCTRL_PATH == */* ]] && dir=$(dirname "$MESHCTRL_PATH")
-  (cd "$dir" && "${MESHCTRL[@]}" "$1" "${MESHCTRL_ARGS[@]}" "${@:2}")
+  if [ -z "$SSH_HOST" ]; then
+    (cd "$dir" && "${MESHCTRL[@]}" "$1" "${MESHCTRL_ARGS[@]}" "${@:2}")
+    return
+  fi
+  # Remote mode: run meshctrl on the MeshCentral host over ssh. Only the interactive
+  # shell gets a terminal (-t); the device list must come back as clean JSON (-T).
+  local -a ssh_opts=(); read -ra ssh_opts <<< "$SSH_OPTS"
+  local cmd; cmd="cd $(quote_remote "$dir") && $(quote_remote "${MESHCTRL[@]}" "$1" "${MESHCTRL_ARGS[@]}" "${@:2}")"
+  if [ "$1" = shell ]; then
+    ssh -t -q "${ssh_opts[@]}" "$SSH_HOST" "$cmd"
+  else
+    # meshctrl exits before a pipe drains, cutting output off at 64 KB, so on the server
+    # write to a file first and send that back.
+    ssh -T -q "${ssh_opts[@]}" "$SSH_HOST" \
+      "f=\$(mktemp) && { $cmd > \"\$f\"; rc=\$?; cat \"\$f\"; rm -f \"\$f\"; exit \$rc; }"
+  fi
 }
 
 # ------------------------------------------------------------------ devices
@@ -165,6 +197,7 @@ done
 for t in fzf jq column; do command -v "$t" >/dev/null || die "needs $t"; done
 load_config
 export CONFIG
+[ -z "$SSH_HOST" ] || command -v ssh >/dev/null || die "ssh_host is set but ssh is not installed"
 
 echo "${group_opt:-$DEFAULT_GROUP}" > "$GROUP"
 if [ -n "$online_opt" ]; then echo "$online_opt" > "$ONLINE"
