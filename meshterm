@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# meshterm - pick a MeshCentral device from a searchable list and open its terminal.
+#
+#   meshterm              online devices, all groups
+#   meshterm -g NAME      start filtered to a device group
+#   meshterm -a           start with offline devices shown too
+#   meshterm -c FILE      use this config file
+#   meshterm -h           this help
+#
+# In the list:
+#   type          search (name, group, OS, IP, logged-in users)
+#   Enter         open a terminal (root on Linux, SYSTEM on Windows)
+#   Alt-P         open PowerShell (Windows)
+#   Ctrl-G        choose a device group (or all groups)
+#   Ctrl-O        toggle online only / all
+#   Ctrl-R        refresh the device list from the server
+#   Esc           quit
+# Leaving a device's terminal (exit) brings you back to the list.
+#
+# Settings come from config.yaml - see README.org.
+set -euo pipefail
+
+SELF=$(readlink -f "$0")
+HERE=$(dirname "$SELF")
+
+usage() { sed -n '2,20s/^# \{0,1\}//p' "$SELF"; exit "${1:-0}"; }
+die() { echo "meshterm: $*" >&2; exit 1; }
+
+# ------------------------------------------------------------------ config
+# First found wins: -c FILE, $MESHTERM_CONFIG, ~/.config/meshterm/config.yaml,
+# /etc/meshterm/config.yaml, config.yaml next to this script.
+find_config() {
+  local c
+  for c in "${MESHTERM_CONFIG:-}" "${XDG_CONFIG_HOME:-$HOME/.config}/meshterm/config.yaml" \
+           /etc/meshterm/config.yaml "$HERE/config.yaml"; do
+    [ -n "$c" ] && [ -f "$c" ] && { echo "$c"; return; }
+  done
+}
+
+# cfg KEY DEFAULT: read a top-level "key: value" from the config (a flat YAML subset).
+cfg() {
+  local v=""
+  [ -n "${CONFIG:-}" ] && v=$(awk -v k="$1" '
+    $0 ~ "^"k"[ \t]*:" {
+      sub(/^[^:]*:[ \t]*/, "")
+      if ($0 ~ /^"/)      { sub(/^"/, ""); sub(/".*$/, "") }
+      else if ($0 ~ /^'\''/) { sub(/^'\''/, ""); sub(/'\''.*$/, "") }
+      else                { sub(/[ \t]+#.*$/, ""); sub(/[ \t]+$/, "") }
+      print; exit
+    }' "$CONFIG")
+  if [ -n "$v" ]; then echo "$v"; else echo "$2"; fi
+}
+
+is_true() { case ${1,,} in true|yes|on|1) return 0 ;; *) return 1 ;; esac; }
+# shellcheck disable=SC2088  # matching a literal leading ~/ on purpose
+expand() { local p=$1; [[ $p == "~/"* ]] && p=$HOME/${p#\~/}; echo "$p"; }
+
+load_config() {
+  CONFIG=${CONFIG:-$(find_config)}
+  [ -n "$CONFIG" ] || die "no config.yaml found - copy config.yaml to ~/.config/meshterm/ and edit it"
+  [ -f "$CONFIG" ] || die "config file not found: $CONFIG"
+
+  NODE=$(cfg node node)
+  MESHCTRL_PATH=$(expand "$(cfg meshctrl /opt/meshcentral/node_modules/meshcentral/meshctrl.js)")
+  URL=$(cfg url wss://localhost:443)
+  LOGIN_USER=$(cfg login_user "")
+  LOGIN_KEY_FILE=$(expand "$(cfg login_key_file "")")
+  LOGIN_PASS_FILE=$(expand "$(cfg login_pass_file "")")
+  LOGIN_DOMAIN=$(cfg login_domain "")
+  USE_SUDO=$(cfg use_sudo false)
+  CACHE_DIR=$(expand "$(cfg cache_dir "${XDG_RUNTIME_DIR:-/tmp}/meshterm.$USER")")
+  DEFAULT_GROUP=$(cfg default_group "")
+  DEFAULT_ONLINE=$(cfg online_only true)
+  PREVIEW=$(cfg preview "right,45%,wrap")
+
+  MESHCTRL=()
+  is_true "$USE_SUDO" && MESHCTRL+=(sudo)
+  if [[ $MESHCTRL_PATH == *.js ]]; then MESHCTRL+=("$NODE" "$MESHCTRL_PATH")
+  else MESHCTRL+=("$MESHCTRL_PATH"); fi
+  MESHCTRL_ARGS=(--url "$URL")
+  [ -n "$LOGIN_USER" ] && MESHCTRL_ARGS+=(--loginuser "$LOGIN_USER")
+  [ -n "$LOGIN_KEY_FILE" ] && MESHCTRL_ARGS+=(--loginkeyfile "$LOGIN_KEY_FILE")
+  [ -n "$LOGIN_DOMAIN" ] && MESHCTRL_ARGS+=(--logindomain "$LOGIN_DOMAIN")
+  if [ -n "$LOGIN_PASS_FILE" ]; then
+    [ -r "$LOGIN_PASS_FILE" ] || die "cannot read login_pass_file $LOGIN_PASS_FILE"
+    MESHCTRL_ARGS+=(--loginpass "$(head -n1 "$LOGIN_PASS_FILE")")
+  fi
+
+  mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"
+  DEVICES=$CACHE_DIR/devices.json GROUP=$CACHE_DIR/group ONLINE=$CACHE_DIR/online
+}
+
+meshctrl() {  # meshctrl <command> [args]: run meshctrl from its own folder (it loads files relative to it)
+  local dir=.
+  [[ $MESHCTRL_PATH == */* ]] && dir=$(dirname "$MESHCTRL_PATH")
+  (cd "$dir" && "${MESHCTRL[@]}" "$1" "${MESHCTRL_ARGS[@]}" "${@:2}")
+}
+
+# ------------------------------------------------------------------ devices
+fetch() {
+  printf 'Fetching devices from MeshCentral...\r' >&2
+  if meshctrl listdevices --json > "$DEVICES.new" 2> "$CACHE_DIR/error.log" \
+     && jq -e 'type == "array"' "$DEVICES.new" >/dev/null 2>&1; then
+    mv "$DEVICES.new" "$DEVICES"
+  else
+    rm -f "$DEVICES.new"
+    echo "meshctrl listdevices failed:" >&2; head -5 "$CACHE_DIR/error.log" >&2
+    return 1
+  fi
+}
+
+# One line per device: id <TAB> state <TAB> name <TAB> group <TAB> OS <TAB> IP <TAB> users.
+# The first line is a header (fzf --header-lines=1) showing the active filters.
+list() {
+  local g o; g=$(cat "$GROUP" 2>/dev/null || true); o=$(cat "$ONLINE" 2>/dev/null || echo 1)
+  jq -r --arg g "$g" --arg o "$o" '
+    def on: ((.conn // 0) % 2) == 1;
+    [ .[] | select(($g == "" or .groupname == $g) and ($o != "1" or on)) ]
+    | sort_by((if on then 0 else 1 end), (.groupname // "" | ascii_downcase), (.name | ascii_downcase)) as $d
+    | ("group: \(if $g == "" then "all" else $g end)   \(if $o == "1" then "online only" else "online + offline" end)   \($d | length) devices"),
+      ($d[] | [ .["_id"],
+                (if on then "\u001b[32m●\u001b[0m" else "\u001b[90m○\u001b[0m" end),
+                .name, (.groupname // "-"), (.osdesc // "-"), (.ip // .host // "-"),
+                ((.users // []) | map(gsub("\\\\"; "/")) | join(","))
+              ] | @tsv)
+  ' "$DEVICES" | { IFS= read -r header; printf '%s\n' "$header"; column -t -s $'\t' -o $'\t'; }
+}
+
+pick_group() {
+  local g
+  g=$( { echo "(all groups)"; jq -r '.[].groupname // empty' "$DEVICES" | sort -fu; } |
+       fzf --height=40% --reverse --prompt="group> " --header="Choose a device group" ) || return 0
+  [ "$g" = "(all groups)" ] && g=""
+  echo "$g" > "$GROUP"
+}
+
+details() {  # preview pane for one device id
+  jq -r --arg id "$1" '.[] | select(._id == $id) |
+    "Name:     \(.name)\nGroup:    \(.groupname // "-")\nState:    \(if ((.conn // 0) % 2) == 1 then "online" else "offline" end)\nOS:       \(.osdesc // "-")\nIP:       \(.ip // .host // "-")\nUsers:    \((.users // []) | join(", "))\nAgent:    \(if .agent.root then "runs as root/SYSTEM" else "not root" end)\nID:       \(._id)"' "$DEVICES"
+}
+
+# ------------------------------------------------------------------ main
+# Internal entry points used by the fzf key bindings. They get the config path from the parent.
+case ${1:-} in
+  --list|--details|--pick-group|--toggle-online|--fetch)
+    load_config
+    case $1 in
+      --list) list ;;
+      --details) details "$2" ;;
+      --pick-group) pick_group ;;
+      --toggle-online) [ "$(cat "$ONLINE" 2>/dev/null)" = 1 ] && echo 0 > "$ONLINE" || echo 1 > "$ONLINE" ;;
+      --fetch) fetch ;;
+    esac
+    exit ;;
+esac
+
+group_opt="" online_opt=""
+while getopts "g:c:ah" o; do
+  case $o in
+    g) group_opt=$OPTARG ;; a) online_opt=0 ;; c) CONFIG=$OPTARG ;;
+    h) usage ;; *) usage 1 ;;
+  esac
+done
+
+for t in fzf jq column; do command -v "$t" >/dev/null || die "needs $t"; done
+load_config
+export CONFIG
+
+echo "${group_opt:-$DEFAULT_GROUP}" > "$GROUP"
+if [ -n "$online_opt" ]; then echo "$online_opt" > "$ONLINE"
+elif is_true "$DEFAULT_ONLINE"; then echo 1 > "$ONLINE"; else echo 0 > "$ONLINE"; fi
+
+[ -s "$DEVICES" ] || fetch || exit 1
+while true; do
+  out=$("$SELF" --list | fzf --ansi --reverse --header-lines=1 --delimiter=$'\t' --with-nth=2.. \
+          --prompt="device> " --expect=enter,alt-p --no-sort --tiebreak=begin \
+          --border=rounded --border-label-pos=0:bottom \
+          --border-label=" ⏎ term │ M-p pwsh │ ^G group │ ^O online/all │ ^R refresh │ esc quit " \
+          --preview="$SELF --details {1}" --preview-window="$PREVIEW" \
+          --bind="ctrl-g:execute($SELF --pick-group)+reload($SELF --list)+first" \
+          --bind="ctrl-o:execute-silent($SELF --toggle-online)+reload($SELF --list)+first" \
+          --bind="ctrl-r:execute($SELF --fetch)+reload($SELF --list)") || exit 0
+  key=$(head -1 <<< "$out"); line=$(sed -n 2p <<< "$out")
+  [ -n "$line" ] || continue
+  id=$(cut -f1 <<< "$line" | sed 's/[[:space:]]*$//')
+  name=$(jq -r --arg id "$id" '.[] | select(._id == $id) | .name' "$DEVICES")
+  extra=(); [ "$key" = alt-p ] && extra=(--powershell)
+  clear; echo "Connecting to $name ... (type exit to come back to the list)"
+  meshctrl shell --id "$id" "${extra[@]}" || {
+    echo; echo "The terminal to $name closed with an error (offline, or no agent shell?)."
+    read -rp "Press Enter to go back to the list " _
+  }
+done
