@@ -1,0 +1,4 @@
+# local configs and secrets
+config.local.yaml
+password
+*.loginkey
