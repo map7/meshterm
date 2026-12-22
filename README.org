@@ -1,0 +1,162 @@
+#+TITLE: meshterm
+#+OPTIONS: toc:2
+
+A small terminal UI for [[https://meshcentral.com][MeshCentral]]: pick a device from a searchable,
+filterable list and drop straight into its terminal. Leave the terminal and you're back in
+the list.
+
+#+begin_example
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│ device> web                                                                          │
+│ group: all   online only   3 devices                                                 │
+│ > ●  web-01        Webservers   Debian GNU/Linux 12   203.0.113.10  │ Name:  web-01   │
+│   ●  web-02        Webservers   Ubuntu 24.04.4 LTS    203.0.113.11  │ Group: Webser…  │
+│   ●  webcam-pi     Office       Raspbian GNU/Linux    198.51.100.7  │ State: online   │
+╰─────── ⏎ term │ M-p pwsh │ ^G group │ ^O online/all │ ^R refresh │ esc quit ────────╯
+#+end_example
+
+* Features
+
+- Fuzzy search across device name, group, OS, IP address and logged-in users.
+- Filter by device group, and show online devices only (the default) or all of them.
+- Details pane for the highlighted device.
+- Opens a shell through the MeshCentral agent: root on Linux, SYSTEM on Windows, or
+  PowerShell with =Alt-P=.
+- Single bash script on top of =meshctrl=, =fzf= and =jq=. No server changes.
+
+* Requirements
+
+| Tool         | Notes                                                          |
+|--------------+----------------------------------------------------------------|
+| bash 4+      |                                                                |
+| [[https://github.com/junegunn/fzf][fzf]] 0.35+   | 0.35 added the border label that shows the keys                |
+| jq           |                                                                |
+| column       | from util-linux (=bsdextrautils= on Debian/Ubuntu)             |
+| meshctrl     | ships with MeshCentral (=meshctrl.js=), or =npm install -g meshctrl= |
+| Node.js      | to run =meshctrl.js=                                           |
+
+On Debian or Ubuntu: =sudo apt install fzf jq bsdextrautils=.
+
+meshterm is usually run on the MeshCentral server itself, where =meshctrl.js= and a login
+key are at hand, but any machine that can reach the server with =meshctrl= works.
+
+* Installation
+
+#+begin_src sh
+git clone https://github.com/map7/meshterm.git
+cd meshterm
+install -m 755 meshterm ~/bin/meshterm          # or /usr/local/bin
+mkdir -p ~/.config/meshterm
+cp config.yaml ~/.config/meshterm/config.yaml
+$EDITOR ~/.config/meshterm/config.yaml
+#+end_src
+
+* Configuration
+
+All settings live in =config.yaml=; the copy in this repository documents every key and
+its default. meshterm reads the first of these it finds:
+
+1. =meshterm -c FILE=
+2. =$MESHTERM_CONFIG=
+3. =~/.config/meshterm/config.yaml=
+4. =/etc/meshterm/config.yaml=
+5. =config.yaml= next to the script
+
+| Key               | Default                                                  | Meaning                                         |
+|-------------------+----------------------------------------------------------+-------------------------------------------------|
+| =meshctrl=        | =/opt/meshcentral/node_modules/meshcentral/meshctrl.js=  | meshctrl.js, or a meshctrl executable           |
+| =node=            | =node=                                                   | Node.js used to run meshctrl.js                 |
+| =url=             | =wss://localhost:443=                                    | MeshCentral server address                      |
+| =login_user=      | /(none)/                                                 | MeshCentral account                             |
+| =login_key_file=  | /(none)/                                                 | login token key file (recommended)              |
+| =login_pass_file= | /(none)/                                                 | file holding the account password, instead      |
+| =login_domain=    | /(none)/                                                 | domain on multi-domain servers                  |
+| =use_sudo=        | =false=                                                  | run meshctrl with sudo (root-only key file)     |
+| =online_only=     | =true=                                                   | start showing online devices only               |
+| =default_group=   | /(all)/                                                  | device group to start in                        |
+| =preview=         | =right,45%,wrap=                                         | fzf preview window layout, or =hidden=          |
+| =cache_dir=       | =$XDG_RUNTIME_DIR/meshterm.$USER=                        | device list cache and filter state              |
+
+The file is a flat YAML subset: one =key: value= per line. Quote a value that contains =#=.
+
+** Logging in with a login token key (recommended)
+
+A login token key lets meshctrl log in as any user without a password. Create it on the
+MeshCentral server, from the folder that holds =node_modules=:
+
+#+begin_src sh
+sudo sh -c 'node node_modules/meshcentral --logintokenkey > /root/.meshctrl-loginkey'
+sudo chmod 600 /root/.meshctrl-loginkey
+#+end_src
+
+Then in =config.yaml=:
+
+#+begin_src yaml
+meshctrl: /opt/meshcentral/node_modules/meshcentral/meshctrl.js
+url: ws://127.0.0.1:8080        # MeshCentral's local port behind a proxy; else wss://localhost:443
+login_user: admin
+login_key_file: /root/.meshctrl-loginkey
+use_sudo: true
+#+end_src
+
+Anyone who can read the key can act as any MeshCentral user, so keep it root-only. With
+=use_sudo: true= the account running meshterm needs sudo rights for =node=.
+
+** Logging in with a password
+
+Put the password on the first line of a file only you can read, and point
+=login_pass_file= at it:
+
+#+begin_src sh
+install -m 600 /dev/null ~/.config/meshterm/password
+$EDITOR ~/.config/meshterm/password
+#+end_src
+
+#+begin_src yaml
+url: wss://mesh.example.com
+login_user: alice
+login_pass_file: ~/.config/meshterm/password
+#+end_src
+
+The password is passed to meshctrl on its command line, so other local users may see it in
+the process list while meshctrl runs. Prefer a login key on shared machines.
+
+* Usage
+
+#+begin_example
+meshterm              online devices, all groups
+meshterm -g NAME      start filtered to a device group
+meshterm -a           start with offline devices shown too
+meshterm -c FILE      use this config file
+meshterm -h           help
+#+end_example
+
+When running it on a remote server over ssh, give ssh a terminal: =ssh -t server meshterm=.
+
+| Key      | Action                                            |
+|----------+---------------------------------------------------|
+| /type/   | search name, group, OS, IP and users              |
+| =Enter=  | open a terminal on the device                     |
+| =Alt-P=  | open PowerShell (Windows devices)                 |
+| =Ctrl-G= | choose a device group, or all groups              |
+| =Ctrl-O= | toggle online only / all devices                  |
+| =Ctrl-R= | refresh the device list from the server           |
+| =Esc=    | quit                                              |
+
+Type =exit= in a device's terminal to come back to the list.
+
+The device list is cached in =cache_dir= and only fetched again on =Ctrl-R= (or when the
+cache is missing), so the list opens instantly even with hundreds of devices.
+
+* Troubleshooting
+
+- *=meshctrl listdevices failed=*: run meshctrl by hand with the same settings to see the
+  error, e.g. =node meshctrl.js serverinfo --url ... --loginuser ... --loginkeyfile ...=.
+  A wrong =url= is the usual cause; on the server, use the port MeshCentral itself listens on.
+- *The terminal closes at once*: the device is offline, or its agent can't start a shell.
+- *=setRawMode is not a function=*: meshctrl has no terminal. Over ssh, use =ssh -t=.
+- *No key hints at the bottom, or an fzf option error*: upgrade fzf to 0.35 or newer.
+
+* License
+
+MIT. See [[file:LICENSE][LICENSE]].
